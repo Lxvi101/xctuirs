@@ -23,7 +23,7 @@ Make sure `~/.cargo/bin` is on `PATH`. If the selected developer directory point
 sudo xcode-select --switch /Applications/Xcode.app/Contents/Developer
 ```
 
-Use an existing project with its signing settings configured. Physical devices must be paired, trusted, unlocked, and have Developer Mode enabled. xctuirs uses your project's existing signing configuration.
+Use an existing project with its signing settings configured. Pair and trust your physical device, enable Developer Mode, and unlock it for automatic launch. xctuirs uses your project's existing signing configuration.
 
 ## Use
 
@@ -54,6 +54,7 @@ The progress bar follows xcodebuild's target graph and task stream. After one su
 | Key | Action |
 | --- | --- |
 | `r` | Run: build, install, launch, attach the console |
+| `I` | Build and install on the selected physical device |
 | `b`, `t`, `c`, `p` | Build, test, clean, resolve packages |
 | `x` | Stop |
 | `s`, `d` | Pick scheme, pick device or simulator (ctrl-r renames a simulator) |
@@ -84,8 +85,11 @@ xctuirs clean MyScheme
 xctuirs resolve
 xctuirs run MyScheme 'iPhone 17 Pro'
 xctuirs run MyScheme DEVICE_UDID
+xctuirs install MyScheme DEVICE_UDID
 xctuirs run MyMacScheme mac
 ```
+
+Use `I` or `xctuirs install` to build and install on a physical device without attempting to launch. Installation can work while the device is locked if it is already trusted and reachable and iOS accepts deployment. If iOS blocks the connection or installation, unlock the device and retry. If `run` installs the app but iOS blocks launch because the device is locked, xctuirs reports the completed install and exits with a nonzero status because the app did not launch. Unlock the device and open the installed app directly.
 
 An omitted destination uses the first booted iOS simulator, otherwise the first iPhone simulator, otherwise My Mac. An explicit destination matches its exact name or UDID. A lone scheme name opens the TUI with that scheme selected. `info` is a compatibility alias for project and scheme information. CLI commands do not read preferences or save history. Build failures preserve the tool exit code; interruption returns 130.
 

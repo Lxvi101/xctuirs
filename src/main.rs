@@ -14,7 +14,7 @@ use xctuirs::{
 };
 fn usage() -> i32 {
     eprintln!(
-        "Usage:\n  xctuirs                                 open the TUI for the project in the current folder\n  xctuirs <scheme>                        same, with that scheme selected\n  xctuirs project                         print the .xcworkspace or .xcodeproj\n  xctuirs schemes                         list schemes and local package products\n  xctuirs destinations                    list run destinations\n  xctuirs build <scheme> [destination]\n  xctuirs test <scheme> [destination]\n  xctuirs clean <scheme> [destination]\n  xctuirs resolve\n  xctuirs settings <scheme> [destination]\n  xctuirs run <scheme> [destination]"
+        "Usage:\n  xctuirs                                 open the TUI for the project in the current folder\n  xctuirs <scheme>                        same, with that scheme selected\n  xctuirs project                         print the .xcworkspace or .xcodeproj\n  xctuirs schemes                         list schemes and local package products\n  xctuirs destinations                    list run destinations\n  xctuirs build <scheme> [destination]\n  xctuirs test <scheme> [destination]\n  xctuirs clean <scheme> [destination]\n  xctuirs resolve\n  xctuirs settings <scheme> [destination]\n  xctuirs run <scheme> [destination]\n  xctuirs install <scheme> <device>        build and install without launching"
     );
     2
 }
@@ -53,6 +53,7 @@ fn run() -> Result<i32> {
         "resolve",
         "settings",
         "run",
+        "install",
         "info",
     ];
     if !commands.contains(&cmd) {
@@ -62,8 +63,11 @@ fn run() -> Result<i32> {
         }
         return Ok(usage());
     }
-    let action = ["build", "test", "clean", "run", "settings"].contains(&cmd);
-    if (action && !(2..=3).contains(&args.len())) || (!action && args.len() != 1) {
+    let action = ["build", "test", "clean", "run", "install", "settings"].contains(&cmd);
+    if (action && !(2..=3).contains(&args.len()))
+        || (cmd == "install" && args.len() != 3)
+        || (!action && args.len() != 1)
+    {
         return Ok(usage());
     }
     if cmd == "destinations" {
@@ -168,7 +172,9 @@ fn run() -> Result<i32> {
             Ok(Event::State(s)) => {
                 if s == "installing" && job.build_outcome.is_empty() {
                     job.build_finished();
-                    eprintln!("{}", job.build_summary());
+                    if cmd == "run" {
+                        eprintln!("{}", job.build_summary());
+                    }
                 }
                 job.status = s;
             }

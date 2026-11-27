@@ -96,6 +96,10 @@ fn workflow(
     stop: &Arc<AtomicBool>,
     tx: &Sender<Event>,
 ) -> Result<i32> {
+    if action == "install" && !destination.device {
+        bail!("choose a physical device for install");
+    }
+    let deploy = matches!(action, "run" | "install");
     let lock = BuildLock::acquire(project)?;
     let free = ensure_build_space(&project.root, START_FREE_DISK)?;
     if free < LOW_FREE_DISK {
@@ -108,7 +112,7 @@ fn workflow(
         xcode::resolve_args(project)
     } else {
         xcode::action_args(
-            if action == "run" { "build" } else { action },
+            if deploy { "build" } else { action },
             project,
             scheme,
             destination,
@@ -116,7 +120,7 @@ fn workflow(
     };
     args.extend(extra_build_args(action, destination));
     let _ = tx.send(Event::State(
-        if action == "run" { "building" } else { action }.into(),
+        if deploy { "building" } else { action }.into(),
     ));
     let mut command = Command::new("xcodebuild");
     command
@@ -135,12 +139,17 @@ fn workflow(
         let _ = tx.send(Event::Line(format!("error: exit status {code}")));
         return Ok(code);
     }
-    if action != "run" {
+    if !deploy {
         return Ok(0);
     }
     let _ = tx.send(Event::State("installing".into()));
     let _ = tx.send(Event::Line(format!(
-        "▸ Installing and launching on {}",
+        "▸ Installing{} on {}",
+        if action == "run" {
+            " and launching"
+        } else {
+            ""
+        },
         destination.name
     )));
     let stream = |program: &str, args: &[String]| -> Result<()> {
@@ -197,6 +206,14 @@ fn workflow(
                 &app_path,
             ]),
         )?;
+        let _ = tx.send(Event::Line(format!(
+            "▸ Installed {} on {}",
+            settings.bundle_id, destination.name
+        )));
+        if action == "install" {
+            let _ = tx.send(Event::State("installed".into()));
+            return Ok(0);
+        }
     } else if !destination.is_mac() {
         let boot = capture(
             "xcrun",
@@ -258,6 +275,7 @@ fn workflow(
     // Attach only then, so a refused launch (locked phone, missing app) is a
     // failure rather than an app that "exited".
     let mut attached = false;
+    let mut locked = false;
     let attach = |attached: &mut bool| {
         if !*attached {
             *attached = true;
@@ -336,7 +354,9 @@ fn workflow(
                 } else {
                     !tool_error(&line)
                 };
-                if confirmed || launch_started.elapsed() > Duration::from_secs(3) {
+                locked |= device && locked_launch(&line);
+                // A slow device tunnel is not evidence the app launched.
+                if confirmed || (!device && launch_started.elapsed() > Duration::from_secs(3)) {
                     attach(&mut attached);
                 } else {
                     // Tool preamble (device tunnel, disk image services).
@@ -353,6 +373,14 @@ fn workflow(
     }
     let code = result?;
     if !attached && !stop.load(Ordering::SeqCst) {
+        if device && locked {
+            let _ = tx.send(Event::State("launch-blocked".into()));
+            let _ = tx.send(Event::Line(format!(
+                "▸ Unlock {} and open the installed app.",
+                destination.name
+            )));
+            return Ok(if code == 0 { 1 } else { code });
+        }
         if code != 0 {
             bail!(
                 "couldn't launch {bundle_id} on {} (exit status {code})",
@@ -424,6 +452,13 @@ fn launch_marker(line: &str, bundle_id: &str) -> bool {
             .strip_prefix(bundle_id)
             .and_then(|rest| rest.strip_prefix(": "))
             .is_some_and(|pid| !pid.is_empty() && pid.trim().chars().all(|c| c.is_ascii_digit()))
+}
+
+fn locked_launch(line: &str) -> bool {
+    let line = line.to_ascii_lowercase();
+    line.contains("device was not, or could not be, unlocked")
+        || line.contains("device is locked")
+        || line.contains("bserrorcodedescription = locked")
 }
 
 /// simctl/devicectl failure output, as opposed to app output.

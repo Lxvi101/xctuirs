@@ -19,7 +19,7 @@ with open(os.environ['WORKFLOW_CALLS'],'a') as f: f.write(json.dumps(row)+'\n')
 scenario=os.environ['WORKFLOW_CASE']
 if name=='xcodebuild':
     if '-showBuildSettings' in a:
-        platform='macosx' if scenario=='mac' else ('iphoneos' if scenario in ('device','launch-refused') else 'iphonesimulator')
+        platform='macosx' if scenario=='mac' else ('iphoneos' if scenario in ('device','launch-refused','launch-other-failure') else 'iphonesimulator')
         print(json.dumps([{'target':'Puzzle','buildSettings':{'WRAPPER_EXTENSION':'app','PLATFORM_NAME':platform,'BUILT_PRODUCTS_DIR':os.environ['WORKFLOW_ROOT'],'FULL_PRODUCT_NAME':'Puzzle.app','PRODUCT_BUNDLE_IDENTIFIER':'com.example.Puzzle','EXECUTABLE_PATH':'mac_app' if scenario=='mac' else 'Puzzle.app/Puzzle'}}]))
     elif scenario=='hold-build':
         signal.signal(signal.SIGTERM,lambda *args:sys.exit(0))
@@ -38,7 +38,11 @@ elif name=='xcrun' and (a[:2]==['simctl','install'] or a[:4]==['devicectl','devi
         print('INSTALL DENIED',file=sys.stderr,flush=True); sys.exit(17)
 elif name=='mac_app' or (name=='xcrun' and (a[:2]==['simctl','launch'] or a[:4]==['devicectl','device','process','launch'])):
     if scenario=='launch-refused':
-        print('ERROR: The device is locked.',file=sys.stderr,flush=True); sys.exit(1)
+        print('Establishing tunnel',flush=True)
+        time.sleep(3.1)
+        print('ERROR: Unable to launch com.example.Puzzle because the device was not, or could not be, unlocked.',file=sys.stderr,flush=True); sys.exit(1)
+    if scenario=='launch-other-failure':
+        print('ERROR: Launch service unavailable',file=sys.stderr,flush=True); sys.exit(1)
     if name=='xcrun' and a[0]=='simctl': print('com.example.Puzzle: 4242',flush=True)
     elif name=='xcrun': print('Launched application with com.example.Puzzle bundle identifier.',flush=True)
     print('APP CONSOLE LINE',flush=True)
@@ -75,8 +79,11 @@ impl Sandbox {
         self.dir.path()
     }
     fn spawn(&self, scenario: &str, destination: &str) -> Child {
+        self.spawn_action("run", scenario, destination)
+    }
+    fn spawn_action(&self, action: &str, scenario: &str, destination: &str) -> Child {
         Command::new(env!("CARGO_BIN_EXE_xctuirs"))
-            .args(["run", "Puzzle", destination])
+            .args([action, "Puzzle", destination])
             .current_dir(self.root())
             .env("PATH", self.root().join("bin"))
             .env("HOME", self.root().join("home"))
@@ -264,18 +271,58 @@ fn install_failure_keeps_diagnostic_and_skips_launch() {
 }
 
 #[test]
-fn refused_launch_fails_instead_of_reporting_an_exited_app() {
+fn locked_launch_after_slow_tunnel_reports_install_without_attaching() {
     let s = Sandbox::new();
     let output = s.finish(s.spawn("launch-refused", "DEVICE-FAKE"));
     assert_eq!(output.status.code(), Some(1));
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("The device is locked"), "{stdout}");
+    assert!(
+        stdout.contains("▸ Installed com.example.Puzzle on Phone fake"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("Unlock Phone fake and open the installed app"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("▸ Launched"), "{stdout}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("device locked, launch blocked"));
+}
+
+#[test]
+fn install_only_builds_and_installs_without_calling_launch() {
+    let s = Sandbox::new();
+    let output = s.finish(s.spawn_action("install", "device", "DEVICE-FAKE"));
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .contains("▸ Installed com.example.Puzzle on Phone fake")
+    );
+    let calls = s.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|c| c["tool"] == "xcodebuild" && args(c).first() == Some(&"build"))
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|c| args(c).starts_with(&["devicectl", "device", "install", "app"]))
+    );
+    assert!(!calls.iter().any(is_launch));
+}
+
+#[test]
+fn other_launch_failures_preserve_the_error() {
+    let s = Sandbox::new();
+    let output = s.finish(s.spawn("launch-other-failure", "DEVICE-FAKE"));
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Launch service unavailable"), "{stdout}");
     assert!(
         stdout.contains("couldn't launch com.example.Puzzle"),
         "{stdout}"
     );
-    assert!(!stdout.contains("▸ Launched"), "{stdout}");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("failed"));
+    assert!(!stdout.contains("Unlock"), "{stdout}");
 }
 
 #[test]

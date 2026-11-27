@@ -56,6 +56,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const HELP: &[(&str, &str)] = &[
     ("r", "run (build, install, launch)"),
+    ("I", "build and install on the device"),
     ("b  t  c  p", "build · test · clean · resolve packages"),
     ("x", "stop"),
     ("s", "scheme"),
@@ -480,7 +481,7 @@ impl App {
                     let j = &self.jobs[0];
                     (j.kind.clone(), j.outcome.clone(), j.attached.is_some())
                 };
-                if code == 0 && !stopped && kind != "run" && kind != "clean" {
+                if code == 0 && !stopped && !matches!(kind.as_str(), "run" | "install" | "clean") {
                     self.remember(
                         &live.key,
                         Estimate {
@@ -503,7 +504,8 @@ impl App {
                     if self.shown == 0 {
                         self.phase = 0;
                         self.filter.clear();
-                        self.problems_only = self.jobs[0].phases[0].counts().0 > 0;
+                        self.problems_only = self.jobs[0].status != "launch-blocked"
+                            && self.jobs[0].phases[0].counts().0 > 0;
                         self.reset_view();
                     }
                     let stale = self.jobs[0].phases[0].lines.iter().rev().take(40).any(|l| {
@@ -515,7 +517,11 @@ impl App {
                     }
                 }
                 if live.started.elapsed() > Duration::from_secs(20) && !attached {
-                    let title = format!("{} {outcome}", capitalize(&kind));
+                    let title = if outcome == "failed" && self.jobs[0].status == "launch-blocked" {
+                        "App installed · unlock to launch".into()
+                    } else {
+                        format!("{} {outcome}", capitalize(&kind))
+                    };
                     self.notify(&title, &self.project_label());
                 }
             }
@@ -590,9 +596,18 @@ impl App {
             udid: "mac".into(),
             ..Destination::default()
         });
+        if kind == "install" && !destination.device {
+            self.open_devices();
+            self.say("Choose a physical device, then press I to install");
+            return;
+        }
         let key = format!(
             "{}|{}|{}",
-            if kind == "run" { "build" } else { kind },
+            if matches!(kind, "run" | "install") {
+                "build"
+            } else {
+                kind
+            },
             scheme.name,
             destination.udid
         );
@@ -1020,6 +1035,7 @@ impl App {
         match key.code {
             KeyCode::Char('q') => return Ok(true),
             KeyCode::Char('r') => self.start("run"),
+            KeyCode::Char('I') => self.start("install"),
             KeyCode::Char('b') => self.start("build"),
             KeyCode::Char('t') => self.start("test"),
             KeyCode::Char('c') => self.start("clean"),
@@ -1623,8 +1639,10 @@ fn status_lines(app: &mut App, width: usize) -> Vec<Line<'static>> {
         return vec![Line::styled(ready, dim()), Line::from(""), Line::from("")];
     };
     let (errors, warnings) = job.phases.first().map(|p| p.counts()).unwrap_or_default();
+    let locked = job.outcome == "failed" && job.status == "launch-blocked";
     let (mark, color) = match job.outcome.as_str() {
         "succeeded" | "exited" => ("✓", Color::Green),
+        "failed" if locked => ("■", Color::Yellow),
         "failed" => ("✗", Color::Red),
         "stopped" => ("■", Color::Yellow),
         _ => ("•", Color::Reset),
@@ -1634,6 +1652,8 @@ fn status_lines(app: &mut App, width: usize) -> Vec<Line<'static>> {
         job.outcome.as_str(),
         job.build_outcome.as_str(),
     ) {
+        ("run", "failed", _) if locked => "App installed · unlock to launch".to_owned(),
+        ("install", "succeeded", _) => "App installed".to_owned(),
         ("run", "exited", _) => "App exited".to_owned(),
         ("run", "stopped", "succeeded") => "App stopped".to_owned(),
         ("run", "failed", "succeeded") => "Install or launch failed".to_owned(),
@@ -1660,7 +1680,7 @@ fn status_lines(app: &mut App, width: usize) -> Vec<Line<'static>> {
         left.push(Span::styled("  · esc latest", dim()));
     }
     let mut lines = vec![split_line(left, vec![Span::styled(when, dim())], width)];
-    if job.outcome == "failed" {
+    if job.outcome == "failed" && !locked {
         for p in problems.iter().take(2) {
             let mut spans = vec![];
             if !p.place.is_empty() {
@@ -1802,6 +1822,8 @@ fn draw_footer(app: &App, frame: &mut Frame, area: Rect) {
         ""
     } else if app.busy() {
         "tab console · i problems · / filter · ? keys"
+    } else if app.selected_destination().is_some_and(|d| d.device) {
+        "I install · b build · t test · h history · ? keys"
     } else {
         "b build · t test · c clean · h history · ? keys"
     };
@@ -2306,6 +2328,33 @@ mod tests {
         // Errors lead the problems list and are on screen, even behind many warnings.
         assert!(!a.follow);
         assert!(s.contains("Puzzle/Board.swift:12:5: error"), "{s}");
+    }
+
+    #[test]
+    fn install_and_locked_launch_keep_the_build_log_visible() {
+        let mut a = app();
+        let mut t = term();
+        press(&mut a, &mut t, KeyCode::Char('I'));
+        assert_eq!(a.jobs[0].kind, "install");
+        a.apply(Event::State("installing".into()));
+        a.apply(Event::State("installed".into()));
+        a.apply(Event::Done {
+            code: 0,
+            stopped: false,
+        });
+        assert!(screen(&mut a, &mut t).contains("App installed"));
+
+        press(&mut a, &mut t, KeyCode::Char('r'));
+        a.apply(Event::State("installing".into()));
+        a.apply(Event::Line("ERROR: The device is locked.".into()));
+        a.apply(Event::State("launch-blocked".into()));
+        a.apply(Event::Done {
+            code: 1,
+            stopped: false,
+        });
+        assert_eq!(a.phase, 0);
+        assert!(!a.problems_only);
+        assert!(screen(&mut a, &mut t).contains("App installed · unlock to launch"));
     }
 
     #[test]

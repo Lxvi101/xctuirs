@@ -173,9 +173,10 @@ pub struct Job {
 }
 impl Job {
     pub fn new(kind: &str) -> Self {
+        let deploy = matches!(kind, "run" | "install");
         Self {
             kind: kind.into(),
-            status: if kind == "run" { "building" } else { "running" }.into(),
+            status: if deploy { "building" } else { "running" }.into(),
             outcome: "running".into(),
             build_outcome: String::new(),
             app: String::new(),
@@ -183,7 +184,7 @@ impl Job {
             attached: None,
             elapsed: 0.,
             build_elapsed: 0.,
-            phases: vec![Phase::new(if kind == "run" { "build" } else { kind })],
+            phases: vec![Phase::new(if deploy { "build" } else { kind })],
         }
     }
     pub fn line(&mut self, line: String) {
@@ -226,6 +227,9 @@ impl Job {
         }
     }
     pub fn summary(&self) -> String {
+        if self.outcome == "failed" && self.status == "launch-blocked" {
+            return "■ App installed · device locked, launch blocked".into();
+        }
         let m = mark(
             &self.outcome,
             self.attached.is_some() || self.status == "attached",
